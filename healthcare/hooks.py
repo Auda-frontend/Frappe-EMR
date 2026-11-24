@@ -159,6 +159,7 @@ doc_events = {
 			"healthcare.healthcare.rwanda_consultation.validate_rwanda_consultation",
 		],
 		"before_submit": "healthcare.healthcare.rwanda_consultation.before_submit_rwanda_consultation",
+		"on_submit": "healthcare.healthcare.rwanda_pharmacy.create_medication_dispensing",
 	},
 	"Vital Signs": {
 		"validate": "healthcare.healthcare.rwanda_opd.validate_rwanda_triage",

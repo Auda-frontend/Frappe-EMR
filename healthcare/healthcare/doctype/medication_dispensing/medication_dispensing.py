@@ -17,7 +17,7 @@ class MedicationDispensing(Document):
 
             # Rule 1: Not Available → force invoiced off, force paid = Not Paid
             if line.availability == "Not Available":
-                if line.is_invoiced:
+                if line.invoiced:
                     frappe.throw(
                         f"Medicine <b>{line.medicine_name}</b> is Not Available "
                         f"in stock and cannot be invoiced."
@@ -29,7 +29,7 @@ class MedicationDispensing(Document):
                     )
 
             # Rule 2: Not invoiced → cannot be marked paid
-            if not line.is_invoiced and line.paid_status == "Paid":
+            if not line.invoiced and line.paid_status == "Paid":
                 frappe.throw(
                     f"Medicine <b>{line.medicine_name}</b> must be invoiced "
                     f"before it can be marked as Paid."
@@ -65,7 +65,7 @@ class MedicationDispensing(Document):
             self.overall_status = "Fully Paid"
         elif paid_count > 0 or pending_count > 0:
             self.overall_status = "Partially Paid"
-        elif any(l.is_invoiced for l in available_lines):
+        elif any(l.invoiced for l in available_lines):
             self.overall_status = "Partially Paid"
         else:
             self.overall_status = "Ready for Billing"
@@ -235,7 +235,7 @@ def create_medication_dispensing(encounter, method=None):
             "period": str(row.period) if row.period else "",
             "quantity": quantity,
             "availability": availability,
-            "is_invoiced": 0,
+            "invoiced": 0,
             "paid_status": "Not Paid",
             "medication_request": row.get("medication_request") or "",
         })
@@ -342,20 +342,29 @@ def calculate_total_billable(lines):
 # LEGACY FUNCTIONS (Kept for backward compatibility)
 # ═══════════════════════════════════════════════════════════════════════
 
+def _controller_for(doc):
+    """The controller's methods working on the same document data, whichever class Frappe loaded."""
+    controller = MedicationDispensing.__new__(MedicationDispensing)
+    controller.__dict__ = doc.__dict__
+    return controller
+
+
 def validate(doc, method=None):
     """
     Legacy validation function. Delegates to the document's validate method.
     """
-    if hasattr(doc, 'validate'):
-        doc.validate()
+    if isinstance(doc, MedicationDispensing):
+        return  # the class already runs it
+    _controller_for(doc).validate()
 
 
 def on_update(doc, method=None):
     """
     Legacy on_update function. Delegates to the document's on_update method.
     """
-    if hasattr(doc, 'on_update'):
-        doc.on_update()
+    if isinstance(doc, MedicationDispensing):
+        return  # the class already runs it
+    _controller_for(doc).on_update()
 
 
 def update_overall_status(doc):
