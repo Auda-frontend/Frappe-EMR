@@ -137,6 +137,10 @@ doc_events = {
 		"on_cancel": "healthcare.healthcare.doctype.patient_history_settings.patient_history_settings.delete_medical_record",
 		"on_update_after_submit": "healthcare.healthcare.doctype.patient_history_settings.patient_history_settings.update_medical_record",
 	},
+	"Payment Entry": {
+		"on_submit": "healthcare.healthcare.rwanda_billing.on_payment_entry_change",
+		"on_cancel": "healthcare.healthcare.rwanda_billing.on_payment_entry_change",
+	},
 	"Lab Test": {
 		"before_insert": "healthcare.healthcare.rwanda_lab.block_manual_lab_tests",
 		"on_submit": "healthcare.healthcare.rwanda_lab.notify_doctor",

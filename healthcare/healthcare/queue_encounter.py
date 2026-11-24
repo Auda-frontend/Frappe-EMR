@@ -40,6 +40,10 @@ def ensure_queue_encounter_field():
 
 	install_rwanda_pharmacy()
 
+	from healthcare.healthcare.rwanda_billing import install_rwanda_billing
+
+	install_rwanda_billing()
+
 
 def allow_visit_completion_after_submit():
 	from healthcare.healthcare.rwanda_opd import set_encounter_field_property
