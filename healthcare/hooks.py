@@ -141,6 +141,10 @@ doc_events = {
 		"on_submit": "healthcare.healthcare.rwanda_billing.on_payment_entry_change",
 		"on_cancel": "healthcare.healthcare.rwanda_billing.on_payment_entry_change",
 	},
+	"Stock Entry": {
+		"before_validate": "healthcare.healthcare.rwanda_receiving.validate_receipt",
+		"on_submit": "healthcare.healthcare.rwanda_receiving.update_selling_prices",
+	},
 	"Lab Test": {
 		"before_insert": "healthcare.healthcare.rwanda_lab.block_manual_lab_tests",
 		"on_submit": "healthcare.healthcare.rwanda_lab.notify_doctor",

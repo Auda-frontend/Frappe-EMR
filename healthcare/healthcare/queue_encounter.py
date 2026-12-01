@@ -40,6 +40,14 @@ def ensure_queue_encounter_field():
 
 	install_rwanda_pharmacy()
 
+	from healthcare.healthcare.rwanda_cds import install_rwanda_cds
+
+	install_rwanda_cds()
+
+	from healthcare.healthcare.rwanda_receiving import install_rwanda_receiving
+
+	install_rwanda_receiving()
+
 	from healthcare.healthcare.rwanda_billing import install_rwanda_billing
 
 	install_rwanda_billing()
