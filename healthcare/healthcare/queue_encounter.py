@@ -48,9 +48,21 @@ def ensure_queue_encounter_field():
 
 	install_rwanda_receiving()
 
+	from healthcare.healthcare.rwanda_distribution import install_rwanda_distribution
+
+	install_rwanda_distribution()
+
+	from healthcare.healthcare.rwanda_dispensing_stock import install_rwanda_dispensing_stock
+
+	install_rwanda_dispensing_stock()
+
 	from healthcare.healthcare.rwanda_billing import install_rwanda_billing
 
 	install_rwanda_billing()
+
+	from healthcare.healthcare.rwanda_vitals_prefill import install_rwanda_vitals_prefill
+
+	install_rwanda_vitals_prefill()
 
 
 def allow_visit_completion_after_submit():

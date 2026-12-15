@@ -141,8 +141,15 @@ doc_events = {
 		"on_submit": "healthcare.healthcare.rwanda_billing.on_payment_entry_change",
 		"on_cancel": "healthcare.healthcare.rwanda_billing.on_payment_entry_change",
 	},
+	"Material Request": {
+		"before_validate": "healthcare.healthcare.rwanda_distribution.validate_request",
+		"before_submit": "healthcare.healthcare.rwanda_distribution.require_approver",
+	},
 	"Stock Entry": {
-		"before_validate": "healthcare.healthcare.rwanda_receiving.validate_receipt",
+		"before_validate": [
+			"healthcare.healthcare.rwanda_receiving.validate_receipt",
+			"healthcare.healthcare.rwanda_distribution.validate_transfer",
+		],
 		"on_submit": "healthcare.healthcare.rwanda_receiving.update_selling_prices",
 	},
 	"Lab Test": {
@@ -166,6 +173,7 @@ doc_events = {
 			"healthcare.healthcare.rwanda_opd.validate_rwanda_opd_encounter",
 			"healthcare.healthcare.rwanda_consultation.validate_rwanda_consultation",
 		],
+		"before_validate": "healthcare.healthcare.rwanda_vitals_prefill.prefill_vitals_on_validate",
 		"before_submit": "healthcare.healthcare.rwanda_consultation.before_submit_rwanda_consultation",
 		"on_submit": "healthcare.healthcare.rwanda_pharmacy.create_medication_dispensing",
 	},
@@ -192,6 +200,9 @@ doc_events = {
 		]
 	},
 	"Medication Dispensing": {
+		"before_submit": "healthcare.healthcare.rwanda_dispensing_stock.before_submit",
+		"on_submit": "healthcare.healthcare.rwanda_dispensing_stock.on_submit",
+		"on_cancel": "healthcare.healthcare.rwanda_dispensing_stock.on_cancel",
         "validate":  "healthcare.healthcare.doctype.medication_dispensing.medication_dispensing.validate",
         "on_update": [
 			"healthcare.healthcare.doctype.medication_dispensing.medication_dispensing.on_update"
