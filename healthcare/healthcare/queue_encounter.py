@@ -64,6 +64,10 @@ def ensure_queue_encounter_field():
 
 	install_rwanda_vitals_prefill()
 
+	from healthcare.healthcare.rwanda_triage.triage_live import install_rwanda_triage_rules
+
+	install_rwanda_triage_rules()
+
 
 def allow_visit_completion_after_submit():
 	from healthcare.healthcare.rwanda_opd import set_encounter_field_property

@@ -313,11 +313,12 @@ function rw_update_bmi(frm) {
 
 // Observations that must be entered before an assessment can be submitted.
 // The server enforces the same rule (tews.py); this only highlights the gaps early.
-// Not required: SpO2, diastolic BP, trauma (a tick box). SBP is scored on adult and maternity only.
+// Not required: SpO2, trauma (a tick box). SBP and diastolic BP are required on adult and maternity only.
 const RW_REQUIRED_ALWAYS = ["mobility", "rr", "hr", "temperature", "avpu"];
-const RW_REQUIRED_ALL = RW_REQUIRED_ALWAYS.concat(["sbp"]);
-const RW_NUMERIC_REQUIRED = ["rr", "hr", "temperature", "sbp"];
+const RW_REQUIRED_ALL = RW_REQUIRED_ALWAYS.concat(["sbp", "bp_diastolic"]);
+const RW_NUMERIC_REQUIRED = ["rr", "hr", "temperature", "sbp", "bp_diastolic"];
 const RW_SPO2_RED_BELOW = 92; // same value as SPO2_RED_BELOW in tews.py
+const RW_GLUCOSE_RED_BELOW = 60; // same value as GLUCOSE_RED_BELOW in tews.py (mg/dL)
 
 
 function rw_missing_required(frm) {
@@ -328,12 +329,14 @@ function rw_missing_required(frm) {
             && field.disp_status !== "None" && frm.doc[name];
     });
     const low_spo2 = flt(frm.doc.spo2) > 0 && flt(frm.doc.spo2) < RW_SPO2_RED_BELOW;
-    if (emergency || low_spo2 || frm.doc.manual_priority_override) {
+    const low_glucose = flt(frm.doc.glucose) > 0 && flt(frm.doc.glucose) < RW_GLUCOSE_RED_BELOW;
+    const severe_dehydration = frm.doc.form_type === "Adult" && !!(frm.doc.dehydration_skin_pinch || frm.doc.dehydration_lethargy || frm.doc.dehydration_sunken_eyes);
+    if (emergency || low_spo2 || low_glucose || severe_dehydration || frm.doc.manual_priority_override) {
         return [];
     }
 
     const adult_like = ["Adult", "Maternity"].includes(frm.doc.form_type);
-    const required = RW_REQUIRED_ALWAYS.concat(adult_like ? ["sbp"] : []);
+    const required = RW_REQUIRED_ALWAYS.concat(adult_like ? ["sbp", "bp_diastolic"] : []);
     return required.filter((name) => {
         const value = frm.doc[name];
         if (RW_NUMERIC_REQUIRED.includes(name)) {

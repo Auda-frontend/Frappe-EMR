@@ -30,6 +30,12 @@ TEMP_LOW_BELOW = 35
 TEMP_HIGH_ABOVE = 38.4
 SPO2_RED_BELOW = 92
 
+# Agreed at the 4 December 2026 check-in.
+GLUCOSE_RED_BELOW = 60  # mg/dL. A blood glucose reading below this is an emergency (RED).
+# Severe dehydration: any ONE of these signs is enough. It is an emergency (RED) on these forms.
+DEHYDRATION_SIGNS = ("dehydration_skin_pinch", "dehydration_lethargy", "dehydration_sunken_eyes")
+DEHYDRATION_FORMS = ("Adult",)
+
 # Mobility is stored as its score. Adults/maternity: 0 walking, 1 with help or
 # wheelchair, 2 stretcher or immobile. Child/infant: 0 normal for age, 2 unable
 # to move as normal (there is no 1).
@@ -400,6 +406,9 @@ def determine_triage_color(form_type: str, data: Any, tews_result: dict):
     if spo2 is not None and spo2 < SPO2_RED_BELOW:
         return "RED"
 
+    if has_low_glucose(data) or has_severe_dehydration(form_type, data):
+        return "RED"
+
     if not tews_result or not tews_result.get("complete"):
         return None
 
@@ -421,3 +430,94 @@ def determine_triage_color(form_type: str, data: Any, tews_result: dict):
         return "YELLOW"
 
     return "GREEN"
+
+
+# --------------------------------------------------------------------------
+# Glucose, severe dehydration, signs the system ticks itself, and the section flow
+# (agreed at the 4 December 2026 check-in)
+# --------------------------------------------------------------------------
+
+def has_low_glucose(data: Any):
+    """A blood glucose reading below 60 mg/dL. Blank or 0 means not recorded."""
+    glucose = _measurement(data, "glucose")
+    return glucose is not None and glucose < GLUCOSE_RED_BELOW
+
+
+def has_severe_dehydration(form_type: str, data: Any):
+    """Any one dehydration sign selects severe dehydration (on the forms in DEHYDRATION_FORMS)."""
+    return form_type in DEHYDRATION_FORMS and _checked(data, DEHYDRATION_SIGNS)
+
+
+def has_emergency_sign(form_type: str, data: Any):
+    """An emergency sign, a glucose below 60 or severe dehydration. SpO2 is left out on purpose:
+    it is typed in the TEWS section, which must not disappear while the nurse is typing it."""
+    return (
+        _checked(data, _age_emergency_fields(form_type))
+        or has_low_glucose(data)
+        or has_severe_dehydration(form_type, data)
+    )
+
+
+def derive_signs(form_type: str, data: Any):
+    """Signs the system ticks by itself, as {fieldname: value} to store.
+
+    severe_dehydration follows the three dehydration signs. When a glucose reading is recorded
+    the hypoglycaemia sign follows it both ways: below 60 ticks it, 60 or more clears it.
+    With no reading recorded the sign is left as the nurse set it.
+    """
+    derived = {"severe_dehydration": 1 if has_severe_dehydration(form_type, data) else 0}
+    if _measurement(data, "glucose") is not None:
+        derived["alarm_hypoglycemia"] = 1 if has_low_glucose(data) else 0
+    return derived
+
+
+def submission_gaps(form_type: str, data: Any, override: bool = False):
+    """Observations still missing before the assessment can be submitted ([] = nothing missing).
+
+    An emergency sign, SpO2 under 92 or a documented manual override already gives a colour,
+    so nothing else is required then. Adult and maternity also need the diastolic pressure.
+    """
+    if override or has_emergency_sign(form_type, data):
+        return []
+    spo2 = _measurement(data, "spo2")
+    if spo2 is not None and spo2 < SPO2_RED_BELOW:
+        return []
+
+    gaps = list(calculate_tews(form_type, data).get("missing_fields", []))
+    if form_type in ADULT_LIKE and _measurement(data, "bp_diastolic") is None:
+        gaps.append("bp_diastolic")
+    return gaps
+
+
+def triage_state(form_type: str, data: Any):
+    """Everything the screen needs while the nurse types, from the same rules as the server.
+
+    Section flow: the TEWS section is shown while no emergency sign is selected; the very urgent
+    signs once the TEWS is complete and is 0 to 4; the urgent signs when the TEWS is 0 to 2 and no
+    very urgent sign is selected.
+    """
+    result = calculate_tews(form_type, data)
+    colour = determine_triage_color(form_type, data, result)
+
+    emergency = has_emergency_sign(form_type, data)
+    complete = bool(result.get("complete"))
+    total = result.get("total")
+
+    show_vitals = not emergency
+    show_very_urgent = show_vitals and complete and total <= 4
+    very_urgent_selected = _checked(data, VERY_URGENT_FIELDS[form_type])
+    show_urgent = show_very_urgent and total <= 2 and not very_urgent_selected
+
+    return {
+        "form_type": form_type,
+        "colour": colour,
+        "tews_total": total,
+        "tews_complete": complete,
+        "missing": result.get("missing_fields", []),
+        "component_scores": result.get("component_scores", {}),
+        "emergency": emergency,
+        "derived": derive_signs(form_type, data),
+        "show_vitals": show_vitals,
+        "show_very_urgent": show_very_urgent,
+        "show_urgent": show_urgent,
+    }

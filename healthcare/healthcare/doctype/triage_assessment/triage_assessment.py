@@ -10,7 +10,9 @@ from frappe.utils import flt, today
 from healthcare.healthcare.rwanda_triage.tews import (
     calculate_tews,
     detect_form_type,
+    derive_signs,
     determine_triage_color,
+    submission_gaps,
 )
 from healthcare.healthcare.rwanda_triage.scoring import (
     map_triage_color_to_opd_priority,
@@ -38,6 +40,7 @@ class TriageAssessment(Document):
         self.clear_signs_for_other_groups()
         self.validate_queue_link()
         self.validate_body_measurements()
+        self.apply_derived_signs()
         self.calculate_and_set_triage_result()
 
 
@@ -139,6 +142,12 @@ class TriageAssessment(Document):
     #             frappe._("Patient age or a valid patient type is required for triage.")
     #         )
 
+    def apply_derived_signs(self):
+        """Signs the system ticks itself: severe dehydration from the three dehydration signs,
+        and the hypoglycaemia sign from a glucose reading below 60 mg/dL."""
+        for fieldname, value in derive_signs(self.form_type, self).items():
+            self.set(fieldname, value)
+
     def calculate_and_set_triage_result(self):
         """Recalculate component scores and colour from this assessment only."""
         try:
@@ -185,18 +194,19 @@ class TriageAssessment(Document):
 
     def before_submit(self):
         """A colour is needed to submit. Emergency signs, SpO2 under 92 and a documented
-        manual override already give one; otherwise every required observation must be entered."""
-        if self.triage_color:
-            return
-
-        missing = calculate_tews(self.form_type, self).get("missing_fields", [])
-        if missing:
+        manual override already give one; otherwise every required observation must be entered
+        (adult and maternity also need the diastolic blood pressure)."""
+        gaps = submission_gaps(self.form_type, self, override=bool(self.manual_priority_override))
+        if gaps:
             meta = frappe.get_meta(self.doctype)
-            labels = [meta.get_label(fieldname) or fieldname for fieldname in missing]
+            labels = [meta.get_label(fieldname) or fieldname for fieldname in gaps]
             frappe.throw(
                 frappe._("Missing fields: {0}. Complete them before submitting.").format(", ".join(labels)),
                 title=frappe._("Missing Fields"),
             )
+
+        if self.triage_color:
+            return
 
         frappe.throw(
             frappe._("This assessment cannot be submitted because no triage colour could be determined.")
