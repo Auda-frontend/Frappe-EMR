@@ -9,6 +9,7 @@ from frappe.utils import flt, today
 
 from healthcare.healthcare.rwanda_triage.tews import (
     calculate_tews,
+    component_scores_so_far,
     detect_form_type,
     derive_signs,
     determine_triage_color,
@@ -171,7 +172,7 @@ class TriageAssessment(Document):
         for fieldname in score_fields:
             self.set(fieldname, None)
 
-        for fieldname, value in result.get("component_scores", {}).items():
+        for fieldname, value in component_scores_so_far(self.form_type, self).items():
             if fieldname in score_fields:
                 self.set(fieldname, value)
 

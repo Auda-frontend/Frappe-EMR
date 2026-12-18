@@ -34,6 +34,37 @@ CUSTOM_FIELDS = {
     ]
 }
 
+NO_EMERGENCY_FIELD = {
+    "fieldname": "no_emergency_sign",
+    "fieldtype": "Check",
+    "label": "No Emergency Sign Present",
+    "description": "Tick this when you have checked every emergency sign above and none is present. The TEWS section opens after it.",
+}
+NO_EMERGENCY_FALLBACK_ANCHOR = "alarm_burn_face_inhalation"
+
+
+def _field_before(meta, fieldname, skip):
+    """The field that comes just before `fieldname` in the form layout (ignoring `skip`)."""
+    previous = None
+    for df in meta.fields or []:
+        if df.fieldname == skip:
+            continue
+        if df.fieldname == fieldname:
+            return previous
+        previous = df.fieldname
+    return None
+
+
+def _custom_fields():
+    """The new fields. "No emergency sign present" goes at the end of the emergency signs, i.e. just
+    before the TEWS section, wherever that is on this site."""
+    meta = frappe.get_meta("Triage Assessment")
+    anchor = _field_before(meta, "sb_vitals", NO_EMERGENCY_FIELD["fieldname"]) or NO_EMERGENCY_FALLBACK_ANCHOR
+    fields = [dict(f) for f in CUSTOM_FIELDS["Triage Assessment"]]
+    fields.append(dict(NO_EMERGENCY_FIELD, insert_after=anchor))
+    return {"Triage Assessment": fields}
+
+
 # The old readings tied to convulsion and coma. Hidden, not deleted, so saved values are kept.
 HIDDEN_FIELDS = ("convulsion_glucose", "coma_glucose")
 
@@ -101,6 +132,10 @@ function rw_live_apply(frm, state) {
         const scores = state.component_scores || {};
         RW_SCORE_FIELDS.forEach((field) => rw_live_set(frm, field, scores[field] === undefined ? null : scores[field]));
         rw_live_set(frm, "tews_score", state.tews_total === undefined ? null : state.tews_total);
+        if (frm.fields_dict.tews_score) {
+            const names = (state.missing || []).map((n) => (frm.fields_dict[n] && frm.fields_dict[n].df.label) || n);
+            frm.set_df_property("tews_score", "description", state.tews_complete || !names.length ? "" : __("Not complete yet. Still needed: ") + names.join(", "));
+        }
 
         Object.keys(state.derived || {}).forEach((field) => rw_live_set(frm, field, state.derived[field]));
 
@@ -152,7 +187,7 @@ def _upsert_client_script():
 
 def install_rwanda_triage_rules():
     """Safe to run on every migrate."""
-    create_custom_fields(CUSTOM_FIELDS, update=True)
+    create_custom_fields(_custom_fields(), update=True)
     for fieldname in HIDDEN_FIELDS:
         make_property_setter("Triage Assessment", fieldname, "hidden", "1", "Check")
     _upsert_client_script()
@@ -172,7 +207,15 @@ def selftest():
 
     meta = frappe.get_meta("Triage Assessment")
     check("glucose field exists", meta.has_field("glucose"))
+    partial = tews.component_scores_so_far("Child", {"form_type": "Child", "rr": 27})
+    check("a single entered sign is scored on its own", partial == {"rr_score": 2}, partial)
+    state_partial = tews.triage_state("Infant", {"form_type": "Infant", "hr": 69})
+    check("incomplete TEWS shows the sign score but no total", state_partial["component_scores"] == {"hr_score": 3} and state_partial["tews_total"] is None, state_partial["component_scores"])
     check("severe dehydration field exists", meta.has_field("severe_dehydration"))
+    check("no emergency sign present field exists", meta.has_field("no_emergency_sign"))
+    order = [df.fieldname for df in meta.fields]
+    if "no_emergency_sign" in order and "sb_vitals" in order:
+        check("it sits just before the TEWS section", order.index("no_emergency_sign") < order.index("sb_vitals") and order.index("sb_vitals") - order.index("no_emergency_sign") <= 3, order[max(0, order.index("no_emergency_sign") - 1): order.index("sb_vitals") + 1])
     for fieldname in HIDDEN_FIELDS:
         field = meta.get_field(fieldname)
         check(f"{fieldname} is hidden", bool(field) and bool(field.hidden))
@@ -186,7 +229,7 @@ def selftest():
     check("controller has apply_derived_signs", hasattr(TriageAssessment, "apply_derived_signs"))
 
     def adult(**over):
-        data = dict(form_type="Adult", mobility="0", rr=12, hr=80, sbp=120, bp_diastolic=70, temperature=36.8, avpu="Alert", trauma=0)
+        data = dict(form_type="Adult", mobility="0", rr=12, hr=80, sbp=120, bp_diastolic=70, temperature=36.8, avpu="Alert", trauma=0, no_emergency_sign=1)
         data.update(over)
         return frappe._dict(data)
 
@@ -233,6 +276,28 @@ def selftest():
     flow = tews.triage_state("Adult", adult())
     check("normal patient: TEWS and very urgent signs shown, urgent signs shown", flow["show_vitals"] and flow["show_very_urgent"] and flow["show_urgent"])
     check("emergency sign hides the TEWS section", tews.triage_state("Adult", adult(alarm_not_breathing=1))["show_vitals"] is False)
+    check("emergency signs not answered: TEWS section stays hidden", tews.triage_state("Adult", adult(no_emergency_sign=0))["show_vitals"] is False)
+    check("a ticked sign clears 'no emergency sign present'", tews.derive_signs("Adult", adult(alarm_not_breathing=1))["no_emergency_sign"] == 0)
+
+    doc = frappe.new_doc("Triage Assessment")
+    doc.update(dict(adult(no_emergency_sign=0)))
+    doc.apply_derived_signs()
+    doc.calculate_and_set_triage_result()
+    try:
+        doc.before_submit()
+        check("submit without answering the emergency signs is refused", False)
+    except frappe.ValidationError as error:
+        check("submit without answering the emergency signs is refused", "No Emergency Sign Present" in str(error), error)
+
+    doc = frappe.new_doc("Triage Assessment")
+    doc.update(dict(adult()))
+    doc.apply_derived_signs()
+    doc.calculate_and_set_triage_result()
+    try:
+        doc.before_submit()
+        check("submit with 'no emergency sign present' ticked is allowed", True)
+    except frappe.ValidationError as error:
+        check("submit with 'no emergency sign present' ticked is allowed", False, error)
 
     failed = results.count(False)
     print("ALL PASS" if not failed else f"{failed} CHECK(S) FAILED")

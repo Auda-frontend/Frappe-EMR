@@ -139,6 +139,18 @@ frappe.ui.form.on("Triage Assessment", {
         update_triage_indicator(frm);
     },
 
+    alarm_imminent_birth(frm) {
+        // Tell the nurse or clinician straight away, then keep the reminder in the banner.
+        if (frm.doc.form_type === "Maternity" && frm.doc.alarm_imminent_birth) {
+            frappe.msgprint({
+                title: __("Imminent birth"),
+                indicator: "red",
+                message: __(RW_PREPARE_FOR_DELIVERY),
+            });
+        }
+        update_triage_priority_alert(frm);
+    },
+
     manual_priority_override(frm) {
         set_triage_colour_editability(frm);
         toggle_notification_fields(frm);
@@ -219,23 +231,37 @@ function set_triage_colour_editability(frm) {
 
 function update_triage_priority_alert(frm) {
     // One banner only: the triage colour and the care this patient needs.
-    const info = {
-        RED: { colour: "red", text: __("RED - Emergency: this patient needs immediate care.") },
-        ORANGE: { colour: "orange", text: __("ORANGE - Urgent: this patient needs urgent care.") },
-        YELLOW: { colour: "yellow", text: __("YELLOW - Non-urgent: this patient needs prompt care.") },
-        GREEN: { colour: "green", text: __("GREEN - Routine: this patient can be seen in turn.") },
-    }[frm.doc.triage_color];
+    const colour = frm.doc.triage_color;
+    const info = RW_WAITING[colour];
 
     if (frm.dashboard.clear_headline) {
         frm.dashboard.clear_headline();
     }
     if (!info) return;
 
-    let text = info.text;
+    let text = colour + " - " + __(info.long);
     if (frm.doc.patient_oriented) {
         text += " " + __("Patient already oriented.");
     }
-    frm.dashboard.set_headline_alert(text, info.colour);
+    if (rw_imminent_birth(frm)) {
+        text += " " + __(RW_PREPARE_FOR_DELIVERY);
+    }
+    frm.dashboard.set_headline_alert(text, rw_imminent_birth(frm) ? "red" : info.colour);
+}
+
+
+// How long each triage colour can wait (agreed at the 4 December 2026 check-in). Same on every form.
+const RW_WAITING = {
+    RED: { colour: "red", short: "immediate", long: "Immediate medical review is required." },
+    ORANGE: { colour: "orange", short: "within 10 min", long: "Seen within 10 minutes." },
+    YELLOW: { colour: "yellow", short: "within 60 min", long: "Seen within 60 minutes (1 hour)." },
+    GREEN: { colour: "green", short: "4 h or more", long: "Can wait 4 hours or more, or be referred where applicable." },
+};
+
+const RW_PREPARE_FOR_DELIVERY = "IMMINENT BIRTH: prepare for delivery now.";
+
+function rw_imminent_birth(frm) {
+    return frm.doc.form_type === "Maternity" && !!frm.doc.alarm_imminent_birth;
 }
 
 
@@ -266,7 +292,7 @@ function update_triage_indicator(frm) {
         const score = frm.doc.tews_score !== undefined && frm.doc.tews_score !== null
             ? " - TEWS " + frm.doc.tews_score
             : "";
-        frm.page.set_indicator(__(colour) + score, colours[colour]);
+        frm.page.set_indicator(__(colour) + score + " - " + __(RW_WAITING[colour].short), colours[colour]);
     } else {
         frm.page.set_indicator(__("Not yet assessed"), "gray");
     }
@@ -315,7 +341,7 @@ function rw_update_bmi(frm) {
 // The server enforces the same rule (tews.py); this only highlights the gaps early.
 // Not required: SpO2, trauma (a tick box). SBP and diastolic BP are required on adult and maternity only.
 const RW_REQUIRED_ALWAYS = ["mobility", "rr", "hr", "temperature", "avpu"];
-const RW_REQUIRED_ALL = RW_REQUIRED_ALWAYS.concat(["sbp", "bp_diastolic"]);
+const RW_REQUIRED_ALL = ["no_emergency_sign"].concat(RW_REQUIRED_ALWAYS, ["sbp", "bp_diastolic"]);
 const RW_NUMERIC_REQUIRED = ["rr", "hr", "temperature", "sbp", "bp_diastolic"];
 const RW_SPO2_RED_BELOW = 92; // same value as SPO2_RED_BELOW in tews.py
 const RW_GLUCOSE_RED_BELOW = 60; // same value as GLUCOSE_RED_BELOW in tews.py (mg/dL)
@@ -336,9 +362,13 @@ function rw_missing_required(frm) {
     }
 
     const adult_like = ["Adult", "Maternity"].includes(frm.doc.form_type);
-    const required = RW_REQUIRED_ALWAYS.concat(adult_like ? ["sbp", "bp_diastolic"] : []);
+    // The emergency signs must have been answered: a sign ticked (handled above) or "none present".
+    const required = ["no_emergency_sign"].concat(RW_REQUIRED_ALWAYS, adult_like ? ["sbp", "bp_diastolic"] : []);
     return required.filter((name) => {
         const value = frm.doc[name];
+        if (name === "no_emergency_sign") {
+            return !value;
+        }
         if (RW_NUMERIC_REQUIRED.includes(name)) {
             return !(flt(value) > 0);
         }

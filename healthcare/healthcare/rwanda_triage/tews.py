@@ -390,6 +390,47 @@ def calculate_tews(form_type: str, data: Any):
     }
 
 
+def component_scores_so_far(form_type: str, data: Any):
+    """Score of each sign that has been entered, even when the others are still missing.
+
+    The TEWS total is only given when every required observation is in (see calculate_tews), but
+    each sign's own score shows as soon as that sign is filled. A complete set gives exactly the
+    scores calculate_tews gives.
+    """
+    if form_type not in FORMS:
+        return {}
+
+    try:
+        result = calculate_tews(form_type, data)
+    except ValueError:
+        result = None
+    if result and result.get("complete"):
+        return dict(result["component_scores"])
+
+    scores = {}
+    mobility = _number(data, "mobility")
+    if mobility is not None and mobility in VALID_MOBILITY[form_type]:
+        scores["mobility_score"] = int(mobility)
+    rr = _measurement(data, "rr")
+    if rr is not None:
+        scores["rr_score"] = _band_score(rr, RR_BANDS[form_type])
+    hr = _measurement(data, "hr")
+    if hr is not None:
+        scores["hr_score"] = _band_score(hr, HR_BANDS[form_type])
+    sbp = _measurement(data, "sbp")
+    if form_type in ADULT_LIKE and sbp is not None:
+        scores["sbp_score"] = _band_score(sbp, ADULT_SBP)
+    temperature = _measurement(data, "temperature")
+    if temperature is not None:
+        scores["temp_score"] = _temperature_score(temperature)
+    avup = _value(data, "avpu")
+    if _has_choice(data, "avpu") and avup in AVUP_SCORES:
+        scores["avpu_score"] = AVUP_SCORES[avup]
+    if bool(_value(data, "trauma")):
+        scores["trauma_score"] = 1
+    return scores
+
+
 def determine_triage_color(form_type: str, data: Any, tews_result: dict):
     """
     Apply the emergency, TEWS and danger-sign decision pathway.
@@ -468,6 +509,12 @@ def derive_signs(form_type: str, data: Any):
     derived = {"severe_dehydration": 1 if has_severe_dehydration(form_type, data) else 0}
     if _measurement(data, "glucose") is not None:
         derived["alarm_hypoglycemia"] = 1 if has_low_glucose(data) else 0
+
+    # "No emergency sign present" can never stand beside a sign that is present: it clears itself.
+    other_signs = [f for f in _age_emergency_fields(form_type) if f != "alarm_hypoglycemia"]
+    hypoglycaemia = derived.get("alarm_hypoglycemia", 1 if bool(_value(data, "alarm_hypoglycemia")) else 0)
+    if _checked(data, other_signs) or hypoglycaemia or has_low_glucose(data) or has_severe_dehydration(form_type, data):
+        derived["no_emergency_sign"] = 0
     return derived
 
 
@@ -483,7 +530,9 @@ def submission_gaps(form_type: str, data: Any, override: bool = False):
     if spo2 is not None and spo2 < SPO2_RED_BELOW:
         return []
 
-    gaps = list(calculate_tews(form_type, data).get("missing_fields", []))
+    # The emergency signs must have been answered: a sign ticked (handled above) or "none present".
+    gaps = [] if _checked(data, ("no_emergency_sign",)) else ["no_emergency_sign"]
+    gaps += list(calculate_tews(form_type, data).get("missing_fields", []))
     if form_type in ADULT_LIKE and _measurement(data, "bp_diastolic") is None:
         gaps.append("bp_diastolic")
     return gaps
@@ -503,7 +552,8 @@ def triage_state(form_type: str, data: Any):
     complete = bool(result.get("complete"))
     total = result.get("total")
 
-    show_vitals = not emergency
+    answered_none = _checked(data, ("no_emergency_sign",))
+    show_vitals = answered_none and not emergency  # the TEWS section opens once the emergency signs are answered
     show_very_urgent = show_vitals and complete and total <= 4
     very_urgent_selected = _checked(data, VERY_URGENT_FIELDS[form_type])
     show_urgent = show_very_urgent and total <= 2 and not very_urgent_selected
@@ -514,8 +564,9 @@ def triage_state(form_type: str, data: Any):
         "tews_total": total,
         "tews_complete": complete,
         "missing": result.get("missing_fields", []),
-        "component_scores": result.get("component_scores", {}),
+        "component_scores": component_scores_so_far(form_type, data),
         "emergency": emergency,
+        "emergency_answered": emergency or answered_none,
         "derived": derive_signs(form_type, data),
         "show_vitals": show_vitals,
         "show_very_urgent": show_very_urgent,

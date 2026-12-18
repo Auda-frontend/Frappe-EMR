@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """
 Tests for the rules agreed at the 4 December 2026 check-in: blood glucose, severe dehydration,
-signs the system ticks itself, required diastolic pressure and the section flow.
+signs the system ticks itself, required diastolic pressure, the section flow and the
+answered-emergency-signs rule (a sign ticked, or "No Emergency Sign Present").
 
 Runs with plain Python, no Frappe site needed (from the folder that holds tews.py):
     python3 -m unittest test_triage_rules -v
@@ -18,19 +19,19 @@ _spec.loader.exec_module(tews)
 
 
 def adult(**over):
-    data = dict(mobility="0", rr=12, hr=80, sbp=120, bp_diastolic=70, temperature=36.8, avpu="Alert", trauma=0)
+    data = dict(mobility="0", rr=12, hr=80, sbp=120, bp_diastolic=70, temperature=36.8, avpu="Alert", trauma=0, no_emergency_sign=1)
     data.update(over)
     return data
 
 
 def child(**over):
-    data = dict(mobility="0", rr=19, hr=90, temperature=36.8, avpu="Alert", trauma=0)
+    data = dict(mobility="0", rr=19, hr=90, temperature=36.8, avpu="Alert", trauma=0, no_emergency_sign=1)
     data.update(over)
     return data
 
 
 def infant(**over):
-    data = dict(mobility="0", rr=30, hr=100, temperature=36.8, avpu="Alert", trauma=0)
+    data = dict(mobility="0", rr=30, hr=100, temperature=36.8, avpu="Alert", trauma=0, no_emergency_sign=1)
     data.update(over)
     return data
 
@@ -131,6 +132,53 @@ class DerivedSignTests(unittest.TestCase):
         self.assertEqual(colour("Adult", data), "GREEN")
 
 
+class PartialScoreTests(unittest.TestCase):
+    """Each sign scores as soon as it is entered; the total waits for a complete set."""
+
+    def test_one_sign_scores_alone_on_every_form(self):
+        for form, rr, expected in (("Adult", 22, 2), ("Maternity", 30, 3), ("Child", 27, 2), ("Infant", 19, 3)):
+            with self.subTest(form=form):
+                self.assertEqual(tews.component_scores_so_far(form, {"rr": rr}), {"rr_score": expected})
+
+    def test_each_sign_on_its_own(self):
+        self.assertEqual(tews.component_scores_so_far("Infant", {"hr": 69}), {"hr_score": 3})
+        self.assertEqual(tews.component_scores_so_far("Child", {"hr": 130}), {"hr_score": 2})
+        self.assertEqual(tews.component_scores_so_far("Maternity", {"sbp": 200}), {"sbp_score": 2})
+        self.assertEqual(tews.component_scores_so_far("Adult", {"temperature": 34.9}), {"temp_score": 2})
+        self.assertEqual(tews.component_scores_so_far("Child", {"avpu": "Voice"}), {"avpu_score": 1})
+        self.assertEqual(tews.component_scores_so_far("Infant", {"mobility": "2"}), {"mobility_score": 2})
+        self.assertEqual(tews.component_scores_so_far("Adult", {"trauma": 1}), {"trauma_score": 1})
+
+    def test_sbp_is_not_scored_for_child_and_infant(self):
+        for form in ("Child", "Infant"):
+            self.assertEqual(tews.component_scores_so_far(form, {"sbp": 90}), {})
+
+    def test_blank_zero_and_invalid_values_score_nothing(self):
+        self.assertEqual(tews.component_scores_so_far("Adult", {"rr": 0, "hr": None, "temperature": "", "avpu": "", "mobility": ""}), {})
+        self.assertEqual(tews.component_scores_so_far("Child", {"mobility": "1"}), {})  # 1 is not a child option
+        self.assertEqual(tews.component_scores_so_far("Adult", {"avpu": "Sleepy"}), {})
+        self.assertEqual(tews.component_scores_so_far("Other", {"rr": 20}), {})
+
+    def test_partial_entry_has_scores_but_no_total_and_no_colour(self):
+        state = tews.triage_state("Infant", {"form_type": "Infant", "hr": 69, "rr": 19})
+        self.assertEqual(state["component_scores"], {"hr_score": 3, "rr_score": 3})
+        self.assertIsNone(state["tews_total"])
+        self.assertFalse(state["tews_complete"])
+        self.assertIsNone(state["colour"])
+        self.assertEqual(set(state["missing"]), {"mobility", "temperature", "avpu"})
+
+    def test_a_complete_set_matches_calculate_tews_exactly(self):
+        cases = [("Adult", adult(mobility="1", rr=22, hr=105, sbp=95, temperature=38.6, avpu="Pain", trauma=1)),
+                 ("Child", child(rr=27, hr=130, avpu="Voice")), ("Infant", infant(rr=19, hr=69, temperature=34.9)),
+                 ("Maternity", adult(sbp=200, hr=129, trauma=1))]
+        for form, data in cases:
+            with self.subTest(form=form):
+                self.assertEqual(tews.component_scores_so_far(form, data), tews.calculate_tews(form, data)["component_scores"])
+
+    def test_the_total_still_needs_every_observation(self):
+        self.assertIsNone(tews.calculate_tews("Child", {"mobility": "0", "rr": 19, "hr": 90, "avpu": "Alert"})["total"])
+
+
 class EmergencySignTests(unittest.TestCase):
     def test_signs_that_count(self):
         self.assertTrue(tews.has_emergency_sign("Adult", adult(alarm_not_breathing=1)))
@@ -210,7 +258,8 @@ class SectionFlowTests(unittest.TestCase):
         self.assertFalse(s["tews_complete"])
         self.assertEqual((s["show_very_urgent"], s["show_urgent"]), (False, False))
         self.assertIsNone(s["tews_total"])
-        self.assertEqual(s["component_scores"], {})
+        self.assertNotIn("hr_score", s["component_scores"])  # the missing sign has no score yet
+        self.assertEqual(s["component_scores"]["rr_score"], 0)  # the signs that are in do
 
     def test_tews_up_to_4_shows_very_urgent_signs(self):
         for total, data in (
@@ -263,6 +312,76 @@ class SectionFlowTests(unittest.TestCase):
                      adult(yellow_chest_pain=1), adult(mobility="2", rr=15, hr=101, trauma=1)):
             with self.subTest(data=data):
                 self.assertEqual(self.state("Adult", data)["colour"], colour("Adult", data))
+
+
+class EmergencyAnswerTests(unittest.TestCase):
+    """The form must tell "not recorded" apart from "none present"."""
+
+    def test_unanswered_keeps_the_tews_section_closed_on_every_form(self):
+        for form, make in (("Adult", adult), ("Child", child), ("Infant", infant), ("Maternity", adult)):
+            with self.subTest(form=form):
+                s = tews.triage_state(form, make(no_emergency_sign=0))
+                self.assertEqual((s["show_vitals"], s["show_very_urgent"], s["show_urgent"]), (False, False, False))
+                self.assertFalse(s["emergency_answered"])
+
+    def test_answering_none_opens_it(self):
+        for form, make in (("Adult", adult), ("Child", child), ("Infant", infant), ("Maternity", adult)):
+            with self.subTest(form=form):
+                s = tews.triage_state(form, make())
+                self.assertTrue(s["show_vitals"])
+                self.assertTrue(s["emergency_answered"])
+
+    def test_a_missing_field_counts_as_unanswered(self):
+        data = adult()
+        del data["no_emergency_sign"]
+        self.assertFalse(tews.triage_state("Adult", data)["show_vitals"])
+
+    def test_a_ticked_sign_is_an_answer_and_closes_the_section(self):
+        s = tews.triage_state("Adult", adult(no_emergency_sign=0, alarm_coma=1))
+        self.assertTrue(s["emergency_answered"])
+        self.assertFalse(s["show_vitals"])
+        self.assertEqual(s["colour"], "RED")
+
+    def test_none_present_clears_itself_when_a_sign_appears(self):
+        signs = ("alarm_not_breathing", "alarm_imminent_birth", "alarm_convulsion", "dehydration_lethargy")
+        for sign in signs:
+            form = "Maternity" if sign == "alarm_imminent_birth" else "Adult"
+            with self.subTest(sign=sign):
+                self.assertEqual(tews.derive_signs(form, adult(**{sign: 1}))["no_emergency_sign"], 0)
+        self.assertEqual(tews.derive_signs("Adult", adult(glucose=50))["no_emergency_sign"], 0)
+        self.assertEqual(tews.derive_signs("Adult", adult(alarm_hypoglycemia=1))["no_emergency_sign"], 0)
+
+    def test_none_present_is_left_alone_when_no_sign_is_present(self):
+        self.assertNotIn("no_emergency_sign", tews.derive_signs("Adult", adult()))
+        # a normal glucose clears the hypoglycaemia tick, so it no longer contradicts "none present"
+        derived = tews.derive_signs("Adult", adult(glucose=70, alarm_hypoglycemia=1))
+        self.assertEqual(derived["alarm_hypoglycemia"], 0)
+        self.assertNotIn("no_emergency_sign", derived)
+
+    def test_signs_of_another_form_do_not_count(self):
+        # an imminent birth tick left on an adult record is not an emergency sign for the adult form
+        self.assertNotIn("no_emergency_sign", tews.derive_signs("Adult", adult(alarm_imminent_birth=1)))
+
+    def test_cannot_submit_until_answered(self):
+        for form, make in (("Adult", adult), ("Child", child), ("Infant", infant), ("Maternity", adult)):
+            with self.subTest(form=form):
+                self.assertEqual(tews.submission_gaps(form, make(no_emergency_sign=0)), ["no_emergency_sign"])
+
+    def test_unanswered_is_listed_first_with_the_other_gaps(self):
+        self.assertEqual(tews.submission_gaps("Adult", adult(no_emergency_sign=0, rr=0, bp_diastolic=0)),
+                         ["no_emergency_sign", "rr", "bp_diastolic"])
+
+    def test_emergencies_and_overrides_need_no_answer(self):
+        for data in (adult(no_emergency_sign=0, alarm_coma=1), adult(no_emergency_sign=0, glucose=40),
+                     adult(no_emergency_sign=0, dehydration_skin_pinch=1), adult(no_emergency_sign=0, spo2=85)):
+            with self.subTest(data=data):
+                self.assertEqual(tews.submission_gaps("Adult", data), [])
+        self.assertEqual(tews.submission_gaps("Adult", adult(no_emergency_sign=0), override=True), [])
+
+    def test_the_colour_rules_themselves_do_not_change(self):
+        # the answer gates the screen and the submit button, not the colour calculation
+        self.assertEqual(colour("Adult", adult(no_emergency_sign=0)), "GREEN")
+        self.assertEqual(colour("Adult", adult(no_emergency_sign=0, alarm_coma=1)), "RED")
 
 
 if __name__ == "__main__":
