@@ -489,6 +489,48 @@ def has_severe_dehydration(form_type: str, data: Any):
     return form_type in DEHYDRATION_FORMS and _checked(data, DEHYDRATION_SIGNS)
 
 
+# Yes/No answers (agreed at the 4 December 2026 check-in). The choice field is what the nurse sees;
+# the old tick field next to it is kept in step so everything that reads it keeps working.
+YES_NO_ANSWERS = {
+    "trauma_answer": "trauma",
+    "yellow_severe_mechanism_answer": "yellow_severe_mechanism",
+    "yellow_focal_neuro_answer": "yellow_focal_neuro",
+}
+
+
+def _answer(data: Any, answer_field: str):
+    """'Yes', 'No' or None (not answered)."""
+    value = str(_value(data, answer_field) or "").strip()
+    return value if value in ("Yes", "No") else None
+
+
+def trauma_answered(data: Any):
+    return _answer(data, "trauma_answer") is not None
+
+
+class _WithAnswers:
+    """The form as the rules should read it: an answered Yes/No overrides its tick field."""
+
+    def __init__(self, data):
+        self._data = data
+
+    def get(self, key, default=None):
+        for answer_field, tick_field in YES_NO_ANSWERS.items():
+            if key == tick_field:
+                answer = _answer(self._data, answer_field)
+                if answer is not None:
+                    return 1 if answer == "Yes" else 0
+        return self._data.get(key, default)
+
+
+def calculate_tews_answered(form_type: str, data: Any):
+    """calculate_tews, but the total also waits until Trauma is answered Yes or No."""
+    result = calculate_tews(form_type, _WithAnswers(data))
+    if result.get("complete") and not trauma_answered(data):
+        return {"complete": False, "missing_fields": ["trauma_answer"], "component_scores": {}, "total": None}
+    return result
+
+
 def has_emergency_sign(form_type: str, data: Any):
     """An emergency sign, a glucose below 60 or severe dehydration. SpO2 is left out on purpose:
     it is typed in the TEWS section, which must not disappear while the nurse is typing it."""
@@ -515,6 +557,11 @@ def derive_signs(form_type: str, data: Any):
     hypoglycaemia = derived.get("alarm_hypoglycemia", 1 if bool(_value(data, "alarm_hypoglycemia")) else 0)
     if _checked(data, other_signs) or hypoglycaemia or has_low_glucose(data) or has_severe_dehydration(form_type, data):
         derived["no_emergency_sign"] = 0
+
+    for answer_field, tick_field in YES_NO_ANSWERS.items():
+        answer = _answer(data, answer_field)
+        if answer is not None:
+            derived[tick_field] = 1 if answer == "Yes" else 0
     return derived
 
 
@@ -533,6 +580,8 @@ def submission_gaps(form_type: str, data: Any, override: bool = False):
     # The emergency signs must have been answered: a sign ticked (handled above) or "none present".
     gaps = [] if _checked(data, ("no_emergency_sign",)) else ["no_emergency_sign"]
     gaps += list(calculate_tews(form_type, data).get("missing_fields", []))
+    if not trauma_answered(data):
+        gaps.append("trauma_answer")
     if form_type in ADULT_LIKE and _measurement(data, "bp_diastolic") is None:
         gaps.append("bp_diastolic")
     return gaps
@@ -545,7 +594,9 @@ def triage_state(form_type: str, data: Any):
     signs once the TEWS is complete and is 0 to 4; the urgent signs when the TEWS is 0 to 2 and no
     very urgent sign is selected.
     """
-    result = calculate_tews(form_type, data)
+    raw = data
+    data = _WithAnswers(raw)  # an answered Yes/No counts, even before the tick field has caught up
+    result = calculate_tews_answered(form_type, raw)
     colour = determine_triage_color(form_type, data, result)
 
     emergency = has_emergency_sign(form_type, data)
@@ -564,10 +615,13 @@ def triage_state(form_type: str, data: Any):
         "tews_total": total,
         "tews_complete": complete,
         "missing": result.get("missing_fields", []),
-        "component_scores": component_scores_so_far(form_type, data),
+        "component_scores": {
+            name: score for name, score in component_scores_so_far(form_type, data).items()
+            if name != "trauma_score" or trauma_answered(raw)
+        },
         "emergency": emergency,
         "emergency_answered": emergency or answered_none,
-        "derived": derive_signs(form_type, data),
+        "derived": derive_signs(form_type, raw),
         "show_vitals": show_vitals,
         "show_very_urgent": show_very_urgent,
         "show_urgent": show_urgent,

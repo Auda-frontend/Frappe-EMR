@@ -12,7 +12,7 @@ import frappe
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 from frappe.custom.doctype.property_setter.property_setter import make_property_setter
 
-from healthcare.healthcare.rwanda_triage.tews import FORMS, detect_form_type, triage_state
+from healthcare.healthcare.rwanda_triage.tews import FORMS, YES_NO_ANSWERS, detect_form_type, triage_state
 
 CUSTOM_FIELDS = {
     "Triage Assessment": [
@@ -62,11 +62,39 @@ def _custom_fields():
     anchor = _field_before(meta, "sb_vitals", NO_EMERGENCY_FIELD["fieldname"]) or NO_EMERGENCY_FALLBACK_ANCHOR
     fields = [dict(f) for f in CUSTOM_FIELDS["Triage Assessment"]]
     fields.append(dict(NO_EMERGENCY_FIELD, insert_after=anchor))
+    fields.extend(_answer_fields(meta))
     return {"Triage Assessment": fields}
 
 
+# Yes/No choices that replace a tick box (the tick box stays, hidden, and is kept in step by the rules).
+ANSWER_LABELS = {
+    "trauma": "Trauma",
+    "yellow_severe_mechanism": "Severe Mechanism of Injury (Accidents) - Fall > 1 m, RTA, or Other Significant Trauma",
+    "yellow_focal_neuro": "Focal Neurological Deficit - Acute (< 1 day)",
+}
+
+
+def _answer_fields(meta):
+    fields = []
+    for answer_field, tick_field in YES_NO_ANSWERS.items():
+        tick = meta.get_field(tick_field)
+        tick_label = getattr(tick, "label", None)
+        tick_depends_on = getattr(tick, "depends_on", None)
+        field = {
+            "fieldname": answer_field,
+            "fieldtype": "Select",
+            "label": tick_label or ANSWER_LABELS[tick_field],
+            "options": "\nYes\nNo",
+            "insert_after": tick_field,
+        }
+        if tick_depends_on:
+            field["depends_on"] = tick_depends_on  # shown on the same forms as the tick box was
+        fields.append(field)
+    return fields
+
+
 # The old readings tied to convulsion and coma. Hidden, not deleted, so saved values are kept.
-HIDDEN_FIELDS = ("convulsion_glucose", "coma_glucose")
+HIDDEN_FIELDS = ("convulsion_glucose", "coma_glucose", "trauma", "yellow_severe_mechanism", "yellow_focal_neuro")
 
 PREVIEW_PATH = "healthcare.healthcare.rwanda_triage.triage_live.preview"
 CLIENT_SCRIPT_NAME = "Rwanda Triage Live Scoring"
@@ -185,11 +213,22 @@ def _upsert_client_script():
         script.insert(ignore_permissions=True)
 
 
+def _backfill_answers():
+    """Saved assessments that had the tick box ticked get the answer Yes. Unticked ones stay
+    unanswered, because an unticked box never meant a confirmed No."""
+    for answer_field, tick_field in YES_NO_ANSWERS.items():
+        frappe.db.sql(
+            f"UPDATE `tabTriage Assessment` SET `{answer_field}` = 'Yes' "
+            f"WHERE IFNULL(`{answer_field}`, '') = '' AND IFNULL(`{tick_field}`, 0) = 1"
+        )
+
+
 def install_rwanda_triage_rules():
     """Safe to run on every migrate."""
     create_custom_fields(_custom_fields(), update=True)
     for fieldname in HIDDEN_FIELDS:
         make_property_setter("Triage Assessment", fieldname, "hidden", "1", "Check")
+    _backfill_answers()
     _upsert_client_script()
     frappe.db.commit()
     frappe.clear_cache(doctype="Triage Assessment")
@@ -213,6 +252,8 @@ def selftest():
     check("incomplete TEWS shows the sign score but no total", state_partial["component_scores"] == {"hr_score": 3} and state_partial["tews_total"] is None, state_partial["component_scores"])
     check("severe dehydration field exists", meta.has_field("severe_dehydration"))
     check("no emergency sign present field exists", meta.has_field("no_emergency_sign"))
+    for answer_field in YES_NO_ANSWERS:
+        check(f"{answer_field} field exists", meta.has_field(answer_field))
     order = [df.fieldname for df in meta.fields]
     if "no_emergency_sign" in order and "sb_vitals" in order:
         check("it sits just before the TEWS section", order.index("no_emergency_sign") < order.index("sb_vitals") and order.index("sb_vitals") - order.index("no_emergency_sign") <= 3, order[max(0, order.index("no_emergency_sign") - 1): order.index("sb_vitals") + 1])
@@ -229,7 +270,7 @@ def selftest():
     check("controller has apply_derived_signs", hasattr(TriageAssessment, "apply_derived_signs"))
 
     def adult(**over):
-        data = dict(form_type="Adult", mobility="0", rr=12, hr=80, sbp=120, bp_diastolic=70, temperature=36.8, avpu="Alert", trauma=0, no_emergency_sign=1)
+        data = dict(form_type="Adult", mobility="0", rr=12, hr=80, sbp=120, bp_diastolic=70, temperature=36.8, avpu="Alert", trauma=0, no_emergency_sign=1, trauma_answer="No")
         data.update(over)
         return frappe._dict(data)
 
@@ -271,6 +312,31 @@ def selftest():
         check("emergency can be submitted without diastolic", True)
     except frappe.ValidationError:
         check("emergency can be submitted without diastolic", False)
+
+    # Yes/No answers
+    check("trauma not answered: no TEWS total and no colour", tews.triage_state("Adult", adult(trauma_answer=None))["tews_total"] is None and tews.triage_state("Adult", adult(trauma_answer=None))["colour"] is None)
+    check("trauma answered No: total counts it as 0", tews.triage_state("Adult", adult(trauma_answer="No"))["tews_total"] == 0)
+    check("trauma answered Yes: scores 1", tews.triage_state("Adult", adult(trauma_answer="Yes"))["tews_total"] == 1)
+    check("Yes on severe mechanism gives ORANGE", tews.triage_state("Adult", adult(yellow_severe_mechanism_answer="Yes"))["colour"] == "ORANGE")
+    check("Yes on focal neuro gives ORANGE", tews.triage_state("Adult", adult(yellow_focal_neuro_answer="Yes"))["colour"] == "ORANGE")
+    check("No on both is GREEN", tews.triage_state("Adult", adult(yellow_severe_mechanism_answer="No", yellow_focal_neuro_answer="No"))["colour"] == "GREEN")
+    check("the answers keep the old tick fields in step", tews.derive_signs("Adult", adult(trauma_answer="Yes", yellow_focal_neuro_answer="No")) .get("trauma") == 1)
+
+    doc = frappe.new_doc("Triage Assessment")
+    doc.update(dict(adult(trauma_answer=None)))
+    doc.apply_derived_signs()
+    doc.calculate_and_set_triage_result()
+    try:
+        doc.before_submit()
+        check("submit without a trauma answer is refused", False)
+    except frappe.ValidationError as error:
+        check("submit without a trauma answer is refused", "Trauma" in str(error), error)
+
+    doc = frappe.new_doc("Triage Assessment")
+    doc.update(dict(adult(trauma_answer="Yes")))
+    doc.apply_derived_signs()
+    doc.calculate_and_set_triage_result()
+    check("controller: trauma Yes ticks the old field and scores 1", doc.trauma == 1 and doc.trauma_score == 1 and doc.tews_score == 1, (doc.trauma, doc.trauma_score, doc.tews_score))
 
     # the section flow
     flow = tews.triage_state("Adult", adult())

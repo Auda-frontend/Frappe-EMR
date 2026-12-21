@@ -9,7 +9,9 @@ from frappe.utils import flt, today
 
 from healthcare.healthcare.rwanda_triage.tews import (
     calculate_tews,
+    calculate_tews_answered,
     component_scores_so_far,
+    trauma_answered,
     detect_form_type,
     derive_signs,
     determine_triage_color,
@@ -152,7 +154,7 @@ class TriageAssessment(Document):
     def calculate_and_set_triage_result(self):
         """Recalculate component scores and colour from this assessment only."""
         try:
-            result = calculate_tews(self.form_type, self)
+            result = calculate_tews_answered(self.form_type, self)
             colour = determine_triage_color(self.form_type, self, result)
         except ValueError as exc:
             frappe.throw(frappe._(str(exc)))
@@ -175,6 +177,8 @@ class TriageAssessment(Document):
         for fieldname, value in component_scores_so_far(self.form_type, self).items():
             if fieldname in score_fields:
                 self.set(fieldname, value)
+        if not trauma_answered(self):
+            self.set("trauma_score", None)
 
         self.tews_score = result.get("total")
         self.calculated_triage_color = colour

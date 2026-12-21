@@ -19,19 +19,19 @@ _spec.loader.exec_module(tews)
 
 
 def adult(**over):
-    data = dict(mobility="0", rr=12, hr=80, sbp=120, bp_diastolic=70, temperature=36.8, avpu="Alert", trauma=0, no_emergency_sign=1)
+    data = dict(mobility="0", rr=12, hr=80, sbp=120, bp_diastolic=70, temperature=36.8, avpu="Alert", trauma=0, no_emergency_sign=1, trauma_answer="No")
     data.update(over)
     return data
 
 
 def child(**over):
-    data = dict(mobility="0", rr=19, hr=90, temperature=36.8, avpu="Alert", trauma=0, no_emergency_sign=1)
+    data = dict(mobility="0", rr=19, hr=90, temperature=36.8, avpu="Alert", trauma=0, no_emergency_sign=1, trauma_answer="No")
     data.update(over)
     return data
 
 
 def infant(**over):
-    data = dict(mobility="0", rr=30, hr=100, temperature=36.8, avpu="Alert", trauma=0, no_emergency_sign=1)
+    data = dict(mobility="0", rr=30, hr=100, temperature=36.8, avpu="Alert", trauma=0, no_emergency_sign=1, trauma_answer="No")
     data.update(over)
     return data
 
@@ -264,7 +264,7 @@ class SectionFlowTests(unittest.TestCase):
     def test_tews_up_to_4_shows_very_urgent_signs(self):
         for total, data in (
             (3, adult(mobility="1", rr=15, hr=101)),
-            (4, adult(mobility="1", rr=15, hr=101, trauma=1)),
+            (4, adult(mobility="1", rr=15, hr=101, trauma=1, trauma_answer="Yes")),
         ):
             with self.subTest(total=total):
                 s = self.state("Adult", data)
@@ -274,7 +274,7 @@ class SectionFlowTests(unittest.TestCase):
                 self.assertEqual(s["colour"], "YELLOW")
 
     def test_tews_5_or_more_goes_straight_to_a_colour(self):
-        s = self.state("Adult", adult(mobility="2", rr=15, hr=101, trauma=1))
+        s = self.state("Adult", adult(mobility="2", rr=15, hr=101, trauma=1, trauma_answer="Yes"))
         self.assertEqual(s["tews_total"], 5)
         self.assertEqual((s["show_very_urgent"], s["show_urgent"]), (False, False))
         self.assertEqual(s["colour"], "ORANGE")
@@ -309,7 +309,7 @@ class SectionFlowTests(unittest.TestCase):
     def test_screen_and_save_agree(self):
         # The colour shown while typing is the colour the server saves: same function.
         for data in (adult(), adult(glucose=40), adult(dehydration_lethargy=1), adult(spo2=80),
-                     adult(yellow_chest_pain=1), adult(mobility="2", rr=15, hr=101, trauma=1)):
+                     adult(yellow_chest_pain=1), adult(mobility="2", rr=15, hr=101, trauma=1, trauma_answer="Yes")):
             with self.subTest(data=data):
                 self.assertEqual(self.state("Adult", data)["colour"], colour("Adult", data))
 
@@ -382,6 +382,91 @@ class EmergencyAnswerTests(unittest.TestCase):
         # the answer gates the screen and the submit button, not the colour calculation
         self.assertEqual(colour("Adult", adult(no_emergency_sign=0)), "GREEN")
         self.assertEqual(colour("Adult", adult(no_emergency_sign=0, alarm_coma=1)), "RED")
+
+
+class YesNoAnswerTests(unittest.TestCase):
+    """Trauma, Severe Mechanism of Injury (accidents) and Focal Neurological Deficit (acute)."""
+
+    def state(self, form, data):
+        return tews.triage_state(form, data)
+
+    def test_trauma_must_be_answered_for_the_total_on_every_form(self):
+        for form, make in (("Adult", adult), ("Child", child), ("Infant", infant), ("Maternity", adult)):
+            with self.subTest(form=form):
+                s = self.state(form, make(trauma_answer=None))
+                self.assertIsNone(s["tews_total"])
+                self.assertFalse(s["tews_complete"])
+                self.assertIsNone(s["colour"])
+                self.assertIn("trauma_answer", s["missing"])
+                self.assertEqual((s["show_very_urgent"], s["show_urgent"]), (False, False))
+
+    def test_blank_or_unknown_text_is_not_an_answer(self):
+        for value in (None, "", " ", "Maybe", "yes", "NO"):
+            with self.subTest(value=value):
+                self.assertFalse(tews.trauma_answered({"trauma_answer": value}))
+        for value in ("Yes", "No"):
+            self.assertTrue(tews.trauma_answered({"trauma_answer": value}))
+
+    def test_trauma_answer_scores_like_the_sheets(self):
+        no = self.state("Adult", adult(trauma_answer="No"))
+        yes = self.state("Adult", adult(trauma_answer="Yes"))
+        self.assertEqual((no["tews_total"], yes["tews_total"]), (0, 1))
+        self.assertEqual(yes["component_scores"]["trauma_score"], 1)
+        self.assertEqual(no["component_scores"]["trauma_score"], 0)
+
+    def test_the_answer_wins_over_a_stale_tick_box(self):
+        self.assertEqual(self.state("Adult", adult(trauma=1, trauma_answer="No"))["tews_total"], 0)
+        self.assertEqual(self.state("Adult", adult(trauma=0, trauma_answer="Yes"))["tews_total"], 1)
+
+    def test_no_trauma_score_is_shown_before_it_is_answered(self):
+        s = self.state("Adult", adult(trauma_answer=None))
+        self.assertNotIn("trauma_score", s["component_scores"])
+        self.assertIn("rr_score", s["component_scores"])
+
+    def test_answers_keep_the_old_tick_fields_in_step(self):
+        derived = tews.derive_signs("Adult", adult(trauma_answer="Yes", yellow_severe_mechanism_answer="Yes", yellow_focal_neuro_answer="No"))
+        self.assertEqual((derived["trauma"], derived["yellow_severe_mechanism"], derived["yellow_focal_neuro"]), (1, 1, 0))
+
+    def test_an_unanswered_choice_leaves_the_old_tick_alone(self):
+        derived = tews.derive_signs("Adult", adult(trauma_answer=None, yellow_focal_neuro=1))
+        for name in ("trauma", "yellow_severe_mechanism", "yellow_focal_neuro"):
+            self.assertNotIn(name, derived)
+
+    def test_yes_on_severe_mechanism_or_focal_neuro_gives_orange(self):
+        for field in ("yellow_severe_mechanism_answer", "yellow_focal_neuro_answer"):
+            for form, make in (("Adult", adult), ("Child", child), ("Infant", infant)):
+                with self.subTest(field=field, form=form):
+                    self.assertEqual(self.state(form, make(**{field: "Yes"}))["colour"], "ORANGE")
+                    self.assertEqual(self.state(form, make(**{field: "No"}))["colour"], "GREEN")
+
+    def test_these_two_do_not_have_to_be_answered(self):
+        s = self.state("Adult", adult())
+        self.assertTrue(s["tews_complete"])
+        self.assertEqual(s["colour"], "GREEN")
+
+    def test_a_very_urgent_yes_closes_the_urgent_section(self):
+        s = self.state("Adult", adult(yellow_focal_neuro_answer="Yes"))
+        self.assertTrue(s["show_very_urgent"])
+        self.assertFalse(s["show_urgent"])
+
+    def test_cannot_submit_without_a_trauma_answer(self):
+        for form, make in (("Adult", adult), ("Child", child), ("Infant", infant), ("Maternity", adult)):
+            with self.subTest(form=form):
+                self.assertEqual(tews.submission_gaps(form, make(trauma_answer=None)), ["trauma_answer"])
+
+    def test_gaps_come_in_a_sensible_order(self):
+        self.assertEqual(tews.submission_gaps("Adult", adult(no_emergency_sign=0, rr=0, bp_diastolic=0, trauma_answer=None)),
+                         ["no_emergency_sign", "rr", "trauma_answer", "bp_diastolic"])
+
+    def test_emergencies_and_overrides_need_no_trauma_answer(self):
+        for data in (adult(trauma_answer=None, alarm_coma=1), adult(trauma_answer=None, glucose=40), adult(trauma_answer=None, spo2=85)):
+            with self.subTest(data=data):
+                self.assertEqual(tews.submission_gaps("Adult", data), [])
+        self.assertEqual(tews.submission_gaps("Adult", adult(trauma_answer=None), override=True), [])
+
+    def test_the_scoring_tables_themselves_are_untouched(self):
+        # calculate_tews (confirmed rulings) still scores a plain tick box exactly as before
+        self.assertEqual(tews.calculate_tews("Adult", adult(trauma=1, trauma_answer=None))["total"], 1)
 
 
 if __name__ == "__main__":

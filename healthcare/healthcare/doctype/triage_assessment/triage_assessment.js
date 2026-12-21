@@ -341,7 +341,7 @@ function rw_update_bmi(frm) {
 // The server enforces the same rule (tews.py); this only highlights the gaps early.
 // Not required: SpO2, trauma (a tick box). SBP and diastolic BP are required on adult and maternity only.
 const RW_REQUIRED_ALWAYS = ["mobility", "rr", "hr", "temperature", "avpu"];
-const RW_REQUIRED_ALL = ["no_emergency_sign"].concat(RW_REQUIRED_ALWAYS, ["sbp", "bp_diastolic"]);
+const RW_REQUIRED_ALL = ["no_emergency_sign", "trauma_answer"].concat(RW_REQUIRED_ALWAYS, ["sbp", "bp_diastolic"]);
 const RW_NUMERIC_REQUIRED = ["rr", "hr", "temperature", "sbp", "bp_diastolic"];
 const RW_SPO2_RED_BELOW = 92; // same value as SPO2_RED_BELOW in tews.py
 const RW_GLUCOSE_RED_BELOW = 60; // same value as GLUCOSE_RED_BELOW in tews.py (mg/dL)
@@ -363,10 +363,10 @@ function rw_missing_required(frm) {
 
     const adult_like = ["Adult", "Maternity"].includes(frm.doc.form_type);
     // The emergency signs must have been answered: a sign ticked (handled above) or "none present".
-    const required = ["no_emergency_sign"].concat(RW_REQUIRED_ALWAYS, adult_like ? ["sbp", "bp_diastolic"] : []);
+    const required = ["no_emergency_sign", "trauma_answer"].concat(RW_REQUIRED_ALWAYS, adult_like ? ["sbp", "bp_diastolic"] : []);
     return required.filter((name) => {
         const value = frm.doc[name];
-        if (name === "no_emergency_sign") {
+        if (name === "no_emergency_sign" || name === "trauma_answer") {
             return !value;
         }
         if (RW_NUMERIC_REQUIRED.includes(name)) {
