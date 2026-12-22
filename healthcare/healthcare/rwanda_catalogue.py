@@ -293,3 +293,24 @@ def import_catalogue(apply=0):
           % ("created" if apply else "to create", made, skipped, "set" if apply else "to set", priced, len(CATALOGUE)))
     if not apply:
         print("nothing changed. Add --kwargs \"{'apply': 1}\" to apply.")
+
+
+def set_pack_sizes_from_names(apply=0):
+    """Names such as '... TAB B/30' give the pack size: one Pack = 30 units. Other items need a real delivery note
+    (use rwanda_receiving.set_pack_size). Dry run by default."""
+    import re
+
+    from healthcare.healthcare.rwanda_receiving import set_pack_size
+
+    apply = int(apply)
+    print("== pack sizes from names: %s ==" % ("APPLY" if apply else "DRY RUN"))
+    done = 0
+    for code, name, group, uom, price in CATALOGUE:
+        m = re.search(r"\bB/(\d+)\b", name.upper())
+        if group != "Drug" or not m or int(m.group(1)) < 2 or not frappe.db.exists("Item", code):
+            continue
+        set_pack_size(code, "Pack", int(m.group(1)), apply)
+        done += 1
+    print("%d item(s) with a pack size in the name" % done)
+    if not apply:
+        print("nothing changed. Add --kwargs \"{'apply': 1}\" to apply.")

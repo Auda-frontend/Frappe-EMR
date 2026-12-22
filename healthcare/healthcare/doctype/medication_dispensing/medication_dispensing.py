@@ -280,25 +280,16 @@ def create_medication_dispensing(encounter, method=None):
 
 def check_stock_availability(item_code, qty_needed):
     """
-    Checks if the item has enough stock in the pharmacy warehouse.
+    Checks if the pharmacy warehouse holds enough USABLE stock of the item (expired batches do not count).
     Returns 'Available' or 'Not Available'.
     """
     pharmacy_warehouse = get_pharmacy_warehouse()
     if not pharmacy_warehouse:
         return "Not Available"
 
-    available_qty = frappe.db.sql("""
-        SELECT SUM(actual_qty)
-        FROM `tabBin`
-        WHERE item_code = %(item)s
-        AND warehouse = %(warehouse)s
-    """, {
-        "item": item_code,
-        "warehouse": pharmacy_warehouse
-    })[0][0] or 0
+    from healthcare.healthcare.rwanda_dispensing_stock import usable_stock
 
-    return "Available" if available_qty >= qty_needed else "Not Available"
-
+    return "Available" if usable_stock(item_code, pharmacy_warehouse) >= qty_needed else "Not Available"
 
 def get_pharmacy_warehouse():
     """
