@@ -619,7 +619,28 @@ On Linux, Docker does not provide `host.docker.internal`. The repository's `dock
     docker compose up -d
     curl http://localhost:8001/health
 
-Then load the guideline passages once, as described in the main guide (Part A, step 5).
+### Load the Rwandan clinical guideline passages into Qdrant (run once)
+
+From the root of the `NCD-CDS-System` repository, copy the indexing script and prepared guideline corpus into the running backend container:
+
+```bash
+docker compose cp backend/scripts/index_corpus.py backend:/tmp/index_corpus.py
+docker compose cp backend/scripts/rag_corpus_semantic.json backend:/tmp/corpus.json
+```
+
+Run the indexing script:
+
+```bash
+docker compose exec backend python -c "import sys; sys.path.insert(0,'/tmp'); import index_corpus; index_corpus.main('/tmp/corpus.json','host.docker.internal')"
+```
+
+The script loads the 389 prepared guideline passages, generates their embeddings using `nomic-ai/nomic-embed-text-v1.5`, and stores the embeddings and associated metadata in the Qdrant collection `rag_corpus`.
+
+The first run downloads the embedding model, so it may take several minutes. Wait for the indexing process to finish before proceeding.
+
+**Expected result:** All 389 passages are successfully indexed in Qdrant.
+
+Run this step once when setting up a new environment. Do not delete and recreate an existing Qdrant collection unless you intentionally want to replace its contents.
 
 ### 3. Frappe EMR
 
