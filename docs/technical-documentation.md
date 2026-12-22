@@ -587,7 +587,62 @@ practical and document any deliberate renaming.
 | Broken imports                                | Search the clone for old healthcare.\* custom module paths and run import checks.                                       |
 | Client Script not installed                   | Confirm scripts are installed and active after a clean site setup.                                                      |
 | Fixture overwriting custom fields             | Confirm the new custom-field setup is the authoritative source and that migration does not revert values or properties. |
-| Missing dependencies                          | Install ncds_emr only after healthcare is installed and confirm app dependency metadata.                                |
+| Missing dependencies                          | Install ncds_emr only after healthcare is installed and confirm app dependency metadata.    
+
+## Running on Ubuntu (native Linux)
+
+Everything runs on one machine: Docker for the AI service, the Frappe bench for the EMR. Follow the main setup guide, with these Ubuntu-specific steps.
+
+### 1. Install the tools
+
+    sudo apt update
+    sudo apt install -y git curl python3-dev python3-pip python3-venv redis-server \
+        mariadb-server libmariadb-dev xvfb libfontconfig wkhtmltopdf
+
+- **Docker:** install Docker Engine and the Compose plugin from the official Docker documentation for Ubuntu, then run `sudo usermod -aG docker $USER` and log out and in again.
+- **Node.js 18 and Yarn:** install with nvm, then `npm install -g yarn`.
+- **MariaDB:** apply the character-set settings from the official Frappe v15 installation guide, then restart MariaDB.
+- **Bench:** `pipx install frappe-bench`.
+
+### 2. AI service
+
+    git clone <NCD-CDS-System repository URL>
+    cd NCD-CDS-System
+    cp .env.example .env
+    sed -i 's/\r$//' .env        # remove Windows line endings if present
+    nano .env                    # add your own GROQ_API_KEY
+
+On Linux, Docker does not provide `host.docker.internal`. The repository's `docker-compose.override.yml` adds it with `extra_hosts` (`host-gateway`); keep that file.
+
+    docker run -d --name qdrant -p 6333:6333 -p 6334:6334 -v qdrant_storage:/qdrant/storage qdrant/qdrant
+    docker compose build backend
+    docker compose up -d
+    curl http://localhost:8001/health
+
+Then load the guideline passages once, as described in the main guide (Part A, step 5).
+
+### 3. Frappe EMR
+
+    cd ~
+    bench init --frappe-branch version-15 frappe-bench
+    cd frappe-bench
+    bench get-app erpnext --branch version-15
+    bench get-app https://github.com/Auda-frontend/Frappe-EMR.git --branch version-15
+    bench new-site emr.localhost --admin-password <choose-a-password>
+    bench --site emr.localhost install-app erpnext
+    bench --site emr.localhost install-app healthcare
+    bench --site emr.localhost migrate
+    bench --site emr.localhost set-config rw_cds_url http://127.0.0.1:8001
+    bench use emr.localhost
+    bench start
+
+Open http://emr.localhost:8000 and sign in as `Administrator`. The AI service is reached directly on `127.0.0.1:8001`; no extra network setup is needed on Ubuntu.
+
+### Ubuntu notes
+
+- If `docker` says permission denied, the group change needs a fresh login, or prefix the commands with `sudo`.
+- Port 8000 is Frappe and 8001 is the AI service. Check what is using a port with `sudo ss -ltnp | grep :8001`.
+- If the backend cannot reach Qdrant, check that the `extra_hosts` entry is present: `docker compose config | grep -A2 extra_hosts`.
 
 # 10. Configuration and deployment
 
